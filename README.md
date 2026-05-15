@@ -2,7 +2,7 @@
 
 <img align="left" src=".github/logo_small.png">
 
-A Discord bot that integrates with the [RomM](https://github.com/rommapp/romm) API to provide information about your ROM collection, handle user ROM requsts, and control RomM from Discord.
+A Discord bot that integrates with the [RomM](https://github.com/rommapp/romm) API to provide information about your ROM collection, handle user ROM requests, and control RomM from Discord.
 
 ---
 
@@ -32,6 +32,7 @@ A Discord bot that integrates with the [RomM](https://github.com/rommapp/romm) A
 - [Contributing](#contributing)
 
 ---
+Disclaimer: This was primarily created using Claude Code after my project scope outpaced my programming ability.
 
 ## Features
 
@@ -58,7 +59,7 @@ A Discord bot that integrates with the [RomM](https://github.com/rommapp/romm) A
 
 ## Requirements
 
-- Python 3.8+
+- Python 3.12+
 - Python dependancies (see non-Docker installation below)
 
 ---
@@ -169,6 +170,7 @@ GGREQUESTZ_API_KEY=ggr_api_key
 - `/firmware [platform]` — List firmware files with hash details and download links.
 - `/scan [option]` — Run or check scans (admin only): `full`, `platform`, `stop`, `status`, `unidentified`, `hashes`, `new_platforms`, `partial`, `summary`.
 - `/platforms` — Display all available platforms with their ROM counts.
+- `/igdb [option]` — View list of games from IGDB: `upcoming`, `recent`, `popular`, or `exclusive`, generally or by platform with option to request.
 - `/user_manager` — Manage Romm and Discord users (linking, new account prompting, etc.) (admin only).
 - `/refresh_recent_metadata` — Refresh recently added game notifiction metadata/covers (admin only).
 
@@ -299,6 +301,13 @@ GGREQUESTZ_API_KEY=ggr_api_key
 Contributions are welcome. Open issues or PRs with clear descriptions, logs, and reproduction steps.
 
 ---
+
+
+
+
+
+
+
 
 
 

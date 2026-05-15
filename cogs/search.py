@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 class ROM_View(discord.ui.View):
     def __init__(self, bot, search_results: List[Dict], author_id: int, platform_name: Optional[str] = None, initial_message: Optional[discord.Message] = None):
-        super().__init__()
+        super().__init__(timeout=300)  # 5 minute timeout
         self.bot = bot
         self.search_results = search_results
         self.author_id = author_id
@@ -74,9 +74,19 @@ class ROM_View(discord.ui.View):
                 value=str(rom['id']),
                 description=description
             )
-        
+
         self.select.callback = self.select_callback
         self.add_item(self.select)
+
+    async def on_timeout(self):
+        """Disable all components when the view times out"""
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except (discord.NotFound, discord.HTTPException):
+                pass  # Message was deleted or can't be edited
 
     @staticmethod
     def format_file_size(size_bytes: Union[int, float]) -> str:
@@ -103,7 +113,7 @@ class ROM_View(discord.ui.View):
         if not file_path:
             return None
 
-        known_subfolders = ['hack', 'dlc', 'manual', 'mod', 'patch', 'update', 'demo', 'translation', 'prototype']
+        known_subfolders = ['hack', 'dlc', 'manual', 'mod', 'patch', 'update', 'demo', 'translation', 'prototype', 'cheat']
         path_parts = file_path.split('/')
         for part in path_parts:  # include all parts
             if part.lower() in known_subfolders:
@@ -123,42 +133,80 @@ class ROM_View(discord.ui.View):
             'demo': '🎮',
             'translation': '🌐',
             'prototype': '🔬',
+            'cheat': '🃏',
             None: '📄'  # Default for main/root files
         }
         return icons.get(subfolder, '📁')
 
     async def download_cover_image(self, rom_data: Dict) -> Optional[discord.File]:
         """Download cover image from Romm API and return as Discord File"""
+        # Maximum image constraints to prevent DoS via oversized images
+        MAX_IMAGE_DIMENSION = 4096  # Max width or height
+        MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10MB max file size
+
         try:
             # Check if we have url_cover at all
             if not rom_data.get('url_cover'):
                 return None
-                
+
             # Build the direct cover URL from Romm API
             platform_id = rom_data.get('platform_id')
             rom_id = rom_data.get('id')
-            
+
             if not platform_id or not rom_id:
                 logger.warning("Missing platform_id or rom_id for cover download")
                 return None
-            
+
             # Construct the direct cover URL
             cover_url = f"{self.bot.config.API_BASE_URL}/assets/romm/resources/roms/{platform_id}/{rom_id}/cover/big.png"
-            
+
             logger.debug(f"Downloading cover from: {cover_url}")
-            
-            # Download the image
-            async with aiohttp.ClientSession() as session:
+
+            # Use bot's shared session if available, otherwise create one
+            session = getattr(self.bot, 'session', None)
+            close_session = False
+            if not session or session.closed:
+                session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+                close_session = True
+
+            try:
                 async with session.get(cover_url) as response:
                     if response.status == 200:
+                        # Check content-length header first if available
+                        content_length = response.headers.get('content-length')
+                        if content_length and int(content_length) > MAX_IMAGE_BYTES:
+                            logger.warning(f"Cover image for ROM {rom_id} too large ({content_length} bytes), skipping")
+                            return None
+
                         image_data = await response.read()
+
+                        # Validate downloaded size
+                        if len(image_data) > MAX_IMAGE_BYTES:
+                            logger.warning(f"Cover image for ROM {rom_id} too large ({len(image_data)} bytes), skipping")
+                            return None
+
+                        # Validate image dimensions before returning
+                        try:
+                            img = Image.open(BytesIO(image_data))
+                            if img.width > MAX_IMAGE_DIMENSION or img.height > MAX_IMAGE_DIMENSION:
+                                logger.warning(f"Cover image for ROM {rom_id} dimensions too large ({img.width}x{img.height}), skipping")
+                                img.close()
+                                return None
+                            img.close()
+                        except Exception as e:
+                            logger.warning(f"Could not validate image dimensions for ROM {rom_id}: {e}")
+                            # Continue anyway - PIL will fail later if image is truly invalid
+
                         byte_arr = BytesIO(image_data)
                         byte_arr.seek(0)
                         return discord.File(byte_arr, filename="cover.png")
                     else:
                         logger.warning(f"Failed to download cover: HTTP {response.status}")
                         return None
-                        
+            finally:
+                if close_session:
+                    await session.close()
+
         except Exception as e:
             logger.error(f"Error downloading cover image: {e}")
             return None
@@ -271,10 +319,19 @@ class ROM_View(discord.ui.View):
                 
                 embed.add_field(name="Companies", value=companies_str, inline=True)
             
+            # Check if this is a PC platform and get PCGamingWiki link
+            pcgw_url = None
+            if platform_name and self.is_pc_platform(platform_name):
+                # Get IGDB ID directly from ROM data
+                igdb_id = rom_data.get('igdb_id')
+                
+                if igdb_id:
+                    game_name = rom_data.get('name', '')
+                    pcgw_url = await self.get_pcgamingwiki_url(igdb_id, game_name)
+            
             # Build the links section with two rows
             romm_emoji = self.bot.get_formatted_emoji('romm')
             igdb_emoji = self.bot.get_formatted_emoji('igdb')
-            ra_emoji = self.bot.get_formatted_emoji('retroachievements')
             launchbox_emoji = self.bot.get_formatted_emoji('launchbox')
             hash_emoji = self.bot.get_formatted_emoji('hash')
 
@@ -291,12 +348,23 @@ class ROM_View(discord.ui.View):
                 top_row_links.append(f"[**{youtube_emoji} Trailer**]({youtube_url})")
 
             # Build the final links value
-            links_value = " ".join(top_row_links)
+            links_value = " ".join(top_row_links)
 
-            # Add achievements on second row if available
+            # Second row - add achievements and/or PCGamingWiki if available
+            second_row_links = []
+
             if ra_id := rom_data.get('ra_id'):
+                ra_emoji = self.bot.get_formatted_emoji('retroachievements')
                 ra_url = f"https://retroachievements.org/game/{ra_id}"
-                links_value += f"\n[**{ra_emoji} Achievements**]({ra_url})"
+                second_row_links.append(f"[**{ra_emoji} Achievements**]({ra_url})")
+
+            if pcgw_url:
+                pcgw_emoji = self.bot.get_formatted_emoji('pcgw')
+                second_row_links.append(f"[**{pcgw_emoji} PCGWiki**]({pcgw_url})")
+
+            # Add second row if there's anything to show
+            if second_row_links:
+                links_value += "\n" + " ".join(second_row_links)
 
             # Add the field to embed
             embed.add_field(name="Links", value=links_value, inline=True)
@@ -996,6 +1064,59 @@ class ROM_View(discord.ui.View):
         )    
     
     
+    def is_pc_platform(self, platform_name: str) -> bool:
+        """Check if the platform is a PC platform"""
+        pc_platforms = [
+            "PC (Microsoft Windows)",
+            "PC - Windows", 
+            "PC - Win3X",
+            "PC - DOS",
+            "Windows",
+            "DOS",
+            "Win"
+        ]
+        return any(pc_plat.lower() in platform_name.lower() for pc_plat in pc_platforms)
+
+    async def get_pcgamingwiki_url(self, igdb_id: int, game_name: str) -> str | None:
+        """Get PCGamingWiki URL using Steam/GOG ID or fallback to name"""
+        # Try to get IGDB data with external_games
+        igdb_handler = self.bot.get_cog('IGDBHandler')
+        if not igdb_handler or not igdb_handler.igdb:
+            return self._build_pcgw_fallback_url(game_name)
+        
+        try:
+            # Fetch game data with external_games
+            game_data = await igdb_handler.igdb.get_game_by_id(igdb_id)
+            
+            if game_data:
+                steam_id = game_data.get('steam_id')
+                gog_id = game_data.get('gog_id')
+                
+                # Primary: Use Steam ID redirect
+                if steam_id:
+                    return f"https://www.pcgamingwiki.com/api/appid.php?appid={steam_id}"
+                
+                # Secondary: Use GOG ID redirect
+                if gog_id:
+                    return f"https://www.pcgamingwiki.com/api/gog.php?id={gog_id}"
+            
+            # Fallback to name-based URL
+            return self._build_pcgw_fallback_url(game_name)
+            
+        except Exception as e:
+            logger.error(f"Error getting PCGamingWiki URL: {e}")
+            return self._build_pcgw_fallback_url(game_name)
+
+    def _build_pcgw_fallback_url(self, game_name: str) -> str:
+        """Build PCGamingWiki URL from game name"""
+        import re
+        # Sanitize game name for URL
+        sanitized_name = game_name.strip()
+        # Remove special characters, replace spaces with underscores
+        sanitized_name = re.sub(r'[^\w\s-]', '', sanitized_name)
+        sanitized_name = re.sub(r'\s+', '_', sanitized_name)
+        return f"https://www.pcgamingwiki.com/wiki/{sanitized_name}"
+    
     async def select_callback(self, interaction: discord.Interaction):
         """Handle ROM selection"""
         if interaction.user.id != self.author_id:
@@ -1177,8 +1298,8 @@ class NoResultsView(discord.ui.View):
             
             try:
                 await interaction.message.edit(view=self)
-            except:
-                pass  # Message might have been deleted
+            except (discord.NotFound, discord.HTTPException):
+                pass  # Message might have been deleted or not accessible
                 
         except Exception as e:
             logger.error(f"Error processing request from search: {e}")
@@ -1218,11 +1339,20 @@ class NoResultsView(discord.ui.View):
         
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    async def on_timeout(self):
+        """Disable all components when the view times out"""
+        for item in self.children:
+            item.disabled = True
+        # NoResultsView doesn't store message reference, so we can't update it
+        # The view will simply stop accepting interactions
+
+
 class Search(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.platform_emoji_names = {}  # Will be populated from API data
         self._emojis_initialized = False
+        
         # Map of common platform name variations
         self.platform_variants = {
             '3DO Interactive Multiplayer': ['3do'],
@@ -1337,7 +1467,7 @@ class Search(commands.Cog):
             # Get platforms from API
             raw_platforms = await self.bot.fetch_api_endpoint('platforms')
             if not raw_platforms:
-                print("Warning: Could not fetch platforms for emoji mapping")
+                logger.warning("Could not fetch platforms for emoji mapping")
                 return
                 
             # Don't sanitize here, we need the full platform data including custom_name
@@ -1374,17 +1504,15 @@ class Search(commands.Cog):
             
             logger.info(f"Successfully mapped {mapped_count} platform(s) to custom server emoji(s)")
             
-            # Print unmapped platforms
+            # Log unmapped platforms for debugging
             unmapped = [p['name'] for p in raw_platforms if p['name'] not in self.platform_emoji_names]
             if unmapped:
-                print("\nUnmapped platforms:")
-                for name in sorted(unmapped):
-                    print(f"- {name}")
-            
+                logger.debug(f"Unmapped platforms: {', '.join(sorted(unmapped))}")
+
             self._emojis_initialized = True
-            
+
         except Exception as e:
-            print(f"Error initializing platform emoji mappings: {e}")
+            logger.error(f"Error initializing platform emoji mappings: {e}")
     
     def get_platform_with_emoji(self, platform_name: str) -> str:
         """Returns platform name with its emoji if available."""
@@ -1434,28 +1562,7 @@ class Search(commands.Cog):
         except Exception as e:
             logger.error(f"Error in platform autocomplete: {e}")
         return []
-        
-    async def find_platform_by_name(self, platform_name: str):
-        """Find platform data by name, checking both regular and custom names"""
-        raw_platforms = await self.bot.fetch_api_endpoint('platforms')
-        if not raw_platforms:
-            return None, None
-        
-        platform_lower = platform_name.lower()
-        
-        for p in raw_platforms:
-            # Check custom name first
-            custom_name = p.get('custom_name')
-            if custom_name and custom_name.lower() == platform_lower:
-                return p['id'], self.bot.get_platform_display_name(p)
-            
-            # Check regular name
-            regular_name = p.get('name', '')
-            if regular_name.lower() == platform_lower:
-                return p['id'], self.bot.get_platform_display_name(p)
-        
-        return None, None
-    
+
     @commands.Cog.listener()
     async def on_ready(self):
         """Re-initialize emoji mappings when bot reconnects"""
@@ -1474,19 +1581,15 @@ class Search(commands.Cog):
                 await ctx.respond("Failed to fetch platforms data")
                 return
 
-            platform_id, platform_display_name = await self.find_platform_by_name(platform)
+            platform_id, platform_display_name = await self.bot.find_platform_by_name(platform, raw_platforms)
 
             if not platform_id:
                 # Show available platforms with display names
-                raw_platforms = await self.bot.fetch_api_endpoint('platforms')
-                if raw_platforms:
-                    platforms_list = "\n".join(
-                        f"• {self.get_platform_with_emoji(self.bot.get_platform_display_name(p))}" 
-                        for p in raw_platforms
-                    )
-                    await ctx.respond(f"Platform '{platform}' not found. Available platforms:\n{platforms_list}")
-                else:
-                    await ctx.respond("Failed to fetch platforms data")
+                platforms_list = "\n".join(
+                    f"• {self.get_platform_with_emoji(self.bot.get_platform_display_name(p))}"
+                    for p in raw_platforms
+                )
+                await ctx.respond(f"Platform '{platform}' not found. Available platforms:\n{platforms_list}")
                 return
 
             firmware_data = await self.bot.fetch_api_endpoint(f'firmware?platform_id={platform_id}')
@@ -1567,25 +1670,21 @@ class Search(commands.Cog):
                 if not raw_platforms:
                     await ctx.respond("❌ Unable to fetch platforms data")
                     return
-            
+
                 # Find matching platform
-                platform_id, platform_display_name = await self.find_platform_by_name(platform)
+                platform_id, platform_display_name = await self.bot.find_platform_by_name(platform, raw_platforms)
 
                 if not platform_id:
                     # Show available platforms with display names
-                    raw_platforms = await self.bot.fetch_api_endpoint('platforms')
-                    if raw_platforms:
-                        platforms_list = "\n".join(
-                            f"• {self.get_platform_with_emoji(self.bot.get_platform_display_name(p))}" 
-                            for p in sorted(raw_platforms, key=lambda x: self.bot.get_platform_display_name(x))
-                        )
-                        await ctx.respond(f"❌ Platform '{platform}' not found. Available platforms:\n{platforms_list}")
-                    else:
-                        await ctx.respond("❌ Unable to fetch platforms data")
+                    platforms_list = "\n".join(
+                        f"• {self.get_platform_with_emoji(self.bot.get_platform_display_name(p))}"
+                        for p in sorted(raw_platforms, key=lambda x: self.bot.get_platform_display_name(x))
+                    )
+                    await ctx.respond(f"❌ Platform '{platform}' not found. Available platforms:\n{platforms_list}")
                     return
-                    
+
+                # Find platform_data from already-fetched platforms
                 platform_data = None
-                raw_platforms = await self.bot.fetch_api_endpoint('platforms')
                 for p in raw_platforms:
                     if p['id'] == platform_id:
                         platform_data = p
@@ -1603,7 +1702,7 @@ class Search(commands.Cog):
                     try:
                         # Get ROMs for platform
                         roms_response = await self.bot.fetch_api_endpoint(
-                            f'roms?platform_id={platform_id}&limit={rom_count}'
+                            f'roms?platform_id={platform_id}&platform_ids={platform_id}&limit={rom_count}'
                         )
 
                         # Handle paginated response
@@ -1749,21 +1848,17 @@ class Search(commands.Cog):
             if not raw_platforms:
                 await ctx.respond("❌ Unable to fetch platforms data")
                 return
-            
+
             # Find matching platform
-            platform_id, platform_display_name = await self.find_platform_by_name(platform)
+            platform_id, platform_display_name = await self.bot.find_platform_by_name(platform, raw_platforms)
 
             if not platform_id:
                 # Show available platforms with display names
-                raw_platforms = await self.bot.fetch_api_endpoint('platforms')
-                if raw_platforms:
-                    platforms_list = "\n".join(
-                        f"• {self.get_platform_with_emoji(self.bot.get_platform_display_name(p))}" 
-                        for p in sorted(raw_platforms, key=lambda x: self.bot.get_platform_display_name(x))
-                    )
-                    await ctx.respond(f"❌ Platform '{platform}' not found. Available platforms:\n{platforms_list}")
-                else:
-                    await ctx.respond("❌ Unable to fetch platforms data")
+                platforms_list = "\n".join(
+                    f"• {self.get_platform_with_emoji(self.bot.get_platform_display_name(p))}"
+                    for p in sorted(raw_platforms, key=lambda x: self.bot.get_platform_display_name(x))
+                )
+                await ctx.respond(f"❌ Platform '{platform}' not found. Available platforms:\n{platforms_list}")
                 return
 
             # Search for ROMs
@@ -1788,7 +1883,7 @@ class Search(commands.Cog):
             # Try each search strategy
             for attempt in search_attempts:
                 search_response = await self.bot.fetch_api_endpoint(
-                    f'roms?platform_id={platform_id}&search_term={attempt}&limit=100'
+                    f'roms?platform_id={platform_id}&platform_ids={platform_id}&search_term={attempt}&limit=100'
                 )
                 
                 # Handle paginated response
@@ -1895,6 +1990,6 @@ class Search(commands.Cog):
         except Exception as e:
             logger.error(f"Error in search command: {e}", exc_info=True)
             await ctx.respond("❌ An error occurred while searching for ROMs")
-
+            
 def setup(bot):
     bot.add_cog(Search(bot))

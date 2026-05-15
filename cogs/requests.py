@@ -15,28 +15,9 @@ from collections import defaultdict
 from .search import ROM_View
 from urllib.parse import quote
 import aiohttp
+from bot import is_admin
 
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
-
-def is_admin():
-    """Check if the user is the admin"""
-    async def predicate(ctx: discord.ApplicationContext):
-        logger.debug(f"Admin check predicate called for command: {ctx.command.name}")
-        logger.debug(f"User attempting command: {ctx.author} (ID: {ctx.author.id})")
-        
-        is_admin_result = ctx.bot.is_admin(ctx.author)
-        
-        if not is_admin_result:
-            logger.warning(f"Admin check FAILED for user {ctx.author} (ID: {ctx.author.id}) on command {ctx.command.name}")
-            # Log additional context
-            logger.debug(f"Guild: {ctx.guild.name if ctx.guild else 'DM'}")
-            logger.debug(f"Channel: {ctx.channel}")
-        else:
-            logger.info(f"Admin check PASSED for user {ctx.author} on command {ctx.command.name}")
-        
-        return is_admin_result
-    return commands.check(predicate)
 
 class RequestAdminView(discord.ui.View):
     """Paginated view for managing requests"""
@@ -130,8 +111,8 @@ class RequestAdminView(discord.ui.View):
                 version_request = version_parts[0]
                 if len(version_parts) > 1 and "Additional Notes:" in version_parts[1]:
                     additional_notes = version_parts[1].replace("Additional Notes: ", "").split("\n")[0]
-            except:
-                pass
+            except (IndexError, ValueError):
+                pass  # Parsing failed, use defaults
 
         if "IGDB Metadata:" in details:
             try:
@@ -263,7 +244,7 @@ class RequestAdminView(discord.ui.View):
             try:
                 date_obj = datetime.strptime(game_data["Release Date"], "%Y-%m-%d")
                 formatted_date = date_obj.strftime("%B %d, %Y")
-            except:
+            except ValueError:
                 formatted_date = game_data["Release Date"]
             embed.add_field(
                 name="Release Date",
@@ -367,9 +348,9 @@ class RequestAdminView(discord.ui.View):
                     user_avatar_url = user.avatar.url
                 elif user:
                     user_avatar_url = user.default_avatar.url
-            except:
-                pass
-            
+            except (discord.NotFound, discord.HTTPException):
+                pass  # User not found or API error
+
             embed = self.create_request_embed(self.requests[self.current_index], user_avatar_url)
             await interaction.response.edit_message(embed=embed, view=self)
     
@@ -393,9 +374,9 @@ class RequestAdminView(discord.ui.View):
                     user_avatar_url = user.avatar.url
                 elif user:
                     user_avatar_url = user.default_avatar.url
-            except:
-                pass
-            
+            except (discord.NotFound, discord.HTTPException):
+                pass  # User not found or API error
+
             embed = self.create_request_embed(self.requests[self.current_index], user_avatar_url)
             await interaction.response.edit_message(embed=embed, view=self)
     
@@ -467,8 +448,8 @@ class RequestAdminView(discord.ui.View):
 
                     user = await self.bot.fetch_user(current_request[1])
                     await user.send(f"✅ Your request for '{display_game_name}' has been fulfilled!")
-                except:
-                    logger.warning(f"Could not DM user {current_request[1]}")
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException) as e:
+                    logger.warning(f"Could not DM user {current_request[1]}: {e}")
             
             # Update the request in our list
             updated_request = list(current_request)
@@ -490,9 +471,9 @@ class RequestAdminView(discord.ui.View):
                     user_avatar_url = user.avatar.url
                 elif user:
                     user_avatar_url = user.default_avatar.url
-            except:
-                pass
-            
+            except (discord.NotFound, discord.HTTPException):
+                pass  # User not found or API error
+
             embed = self.create_request_embed(self.requests[self.current_index], user_avatar_url)
             await interaction.followup.edit_message(message_id=self.message.id, embed=embed, view=self)
             
@@ -582,8 +563,8 @@ class RequestAdminView(discord.ui.View):
                             if reason:
                                 message += f"\nReason: {reason}"
                             await user.send(message)
-                        except:
-                            logger.warning(f"Could not DM user {self.request_data[1]}")
+                        except (discord.NotFound, discord.Forbidden, discord.HTTPException) as e:
+                            logger.warning(f"Could not DM user {self.request_data[1]}: {e}")
                     
                     # Update the request in our list
                     updated_request = list(self.request_data)
@@ -708,9 +689,9 @@ class RequestAdminView(discord.ui.View):
                         user_avatar_url = user.avatar.url
                     elif user:
                         user_avatar_url = user.default_avatar.url
-                except:
-                    pass
-                
+                except (discord.NotFound, discord.HTTPException):
+                    pass  # User not found or API error
+
                 embed = self.create_request_embed(self.requests[self.current_index], user_avatar_url)
                 await interaction.followup.edit_message(
                     message_id=self.message.id,
@@ -737,6 +718,17 @@ class RequestAdminView(discord.ui.View):
                 "❌ An error occurred while refreshing the requests.",
                 ephemeral=True
             )
+
+    async def on_timeout(self):
+        """Disable all components when the view times out"""
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except (discord.NotFound, discord.HTTPException):
+                pass  # Message was deleted or can't be edited
+
 
 class UserRequestsView(discord.ui.View):
     """Paginated view for users to manage their own requests"""
@@ -840,8 +832,8 @@ class UserRequestsView(discord.ui.View):
                 version_request = version_parts[0]
                 if len(version_parts) > 1 and "Additional Notes:" in version_parts[1]:
                     additional_notes = version_parts[1].replace("Additional Notes: ", "").split("\n")[0]
-            except:
-                pass
+            except (IndexError, ValueError):
+                pass  # Parsing failed, use defaults
 
         if "IGDB Metadata:" in details:
             try:
@@ -973,7 +965,7 @@ class UserRequestsView(discord.ui.View):
             try:
                 date_obj = datetime.strptime(game_data["Release Date"], "%Y-%m-%d")
                 formatted_date = date_obj.strftime("%B %d, %Y")
-            except:
+            except ValueError:
                 formatted_date = game_data["Release Date"]
             embed.add_field(
                 name="Release Date",
@@ -1081,9 +1073,9 @@ class UserRequestsView(discord.ui.View):
                     user_avatar_url = user.avatar.url
                 elif user:
                     user_avatar_url = user.default_avatar.url
-            except:
-                pass
-            
+            except (discord.NotFound, discord.HTTPException):
+                pass  # User not found or API error
+
             embed = self.create_request_embed(self.requests[self.current_index], user_avatar_url)
             await interaction.response.edit_message(embed=embed, view=self)
     
@@ -1107,9 +1099,9 @@ class UserRequestsView(discord.ui.View):
                     user_avatar_url = user.avatar.url
                 elif user:
                     user_avatar_url = user.default_avatar.url
-            except:
-                pass
-            
+            except (discord.NotFound, discord.HTTPException):
+                pass  # User not found or API error
+
             embed = self.create_request_embed(self.requests[self.current_index], user_avatar_url)
             await interaction.response.edit_message(embed=embed, view=self)
     
@@ -1180,9 +1172,9 @@ class UserRequestsView(discord.ui.View):
                             user_avatar_url = user.avatar.url
                         elif user:
                             user_avatar_url = user.default_avatar.url
-                    except:
-                        pass
-                    
+                    except (discord.NotFound, discord.HTTPException):
+                        pass  # User not found or API error
+
                     # Update view with cancelled status
                     embed = self.view.create_request_embed(self.view.requests[self.view.current_index], user_avatar_url)
                     await modal_interaction.followup.edit_message(
@@ -1262,9 +1254,9 @@ class UserRequestsView(discord.ui.View):
                             user_avatar_url = user.avatar.url
                         elif user:
                             user_avatar_url = user.default_avatar.url
-                    except:
-                        pass
-                    
+                    except (discord.NotFound, discord.HTTPException):
+                        pass  # User not found or API error
+
                     # Update view
                     embed = self.view.create_request_embed(self.view.requests[self.view.current_index], user_avatar_url)
                     await modal_interaction.followup.edit_message(
@@ -1272,7 +1264,7 @@ class UserRequestsView(discord.ui.View):
                         embed=embed,
                         view=self.view
                     )
-                    
+
                     # Send confirmation
                     await modal_interaction.followup.send(
                         "✅ Note updated successfully.",
@@ -1336,6 +1328,17 @@ class UserRequestsView(discord.ui.View):
                 "❌ An error occurred while refreshing your requests.",
                 ephemeral=True
             )
+
+    async def on_timeout(self):
+        """Disable all components when the view times out"""
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except (discord.NotFound, discord.HTTPException):
+                pass  # Message was deleted or can't be edited
+
 
 class VariantRequestModal(discord.ui.Modal):
     def __init__(self, bot, platform_name, game_name, original_details, igdb_matches, ctx_or_interaction, author_id=None):
@@ -1432,7 +1435,7 @@ class GameSelect(discord.ui.Select):
 
 class GameSelectView(discord.ui.View):
     def __init__(self, bot, matches, platform_name=None):
-        super().__init__()
+        super().__init__(timeout=180)  # 3 minute timeout
         self.bot = bot
         self.matches = matches
         self.selected_game = None
@@ -1504,7 +1507,7 @@ class GameSelectView(discord.ui.View):
             try:
                 date_obj = datetime.strptime(game['release_date'], "%Y-%m-%d")
                 formatted_date = date_obj.strftime("%B %d, %Y")
-            except:
+            except ValueError:
                 formatted_date = game['release_date']
         else:
             formatted_date = "Unknown"
@@ -1591,8 +1594,18 @@ class GameSelectView(discord.ui.View):
             self.stop()
         
         self.submit_button.callback = submit_callback
-        
+
         await self.message.edit(embed=embed, view=self)
+
+    async def on_timeout(self):
+        """Disable all components when the view times out"""
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except (discord.NotFound, discord.HTTPException):
+                pass  # Message was deleted or can't be edited
 
 class ExistingGameWithIGDBView(discord.ui.View):
     """View that combines existing game selection with IGDB matching"""
@@ -1866,11 +1879,22 @@ class ExistingGameWithIGDBView(discord.ui.View):
         await interaction.response.edit_message(view=self)
         self.stop()
 
+    async def on_timeout(self):
+        """Disable all components when the view times out"""
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except (discord.NotFound, discord.HTTPException):
+                pass  # Message was deleted or can't be edited
+
+
 class ExistingGameView(discord.ui.View):
     """View for when requested games already exist in the collection"""
-    
+
     def __init__(self, bot, matches, platform_name, game_name, author_id):
-        super().__init__()
+        super().__init__(timeout=180)  # 3 minute timeout
         self.bot = bot
         self.matches = matches
         self.platform_name = platform_name
@@ -2060,6 +2084,16 @@ class ExistingGameView(discord.ui.View):
         await interaction.response.edit_message(view=self)
         self.stop()
 
+    async def on_timeout(self):
+        """Disable all components when the view times out"""
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except (discord.NotFound, discord.HTTPException):
+                pass  # Message was deleted or can't be edited
+
 
 class Request(commands.Cog):
     def __init__(self, bot):
@@ -2079,8 +2113,14 @@ class Request(commands.Cog):
         if not self.requests_enabled and not ctx.author.guild_permissions.administrator:
             await ctx.respond("❌ The request system is currently disabled.")
             return False
-        return True    
-    
+        return True
+
+    async def cog_unload(self):
+        """Cleanup resources when cog is unloaded"""
+        if self.igdb:
+            await self.igdb.close()
+            logger.debug("IGDB client session closed")
+
     async def setup(self):
         """Set up database and initialize IGDB client"""
         try:
@@ -2269,7 +2309,7 @@ class Request(commands.Cog):
 
             # Search for the game
             search_response = await self.bot.fetch_api_endpoint(
-                f'roms?platform_id={platform_id}&search_term={game_name}&limit=25'
+                f'roms?platform_id={platform_id}&platform_ids={platform_id}&search_term={game_name}&limit=25'
             )
 
             # Handle paginated response
@@ -2794,7 +2834,7 @@ class Request(commands.Cog):
     
     async def process_request_with_platform(self, ctx_or_interaction, platform_display_name, 
                                        game, details, selected_game, message, 
-                                       mapping_id, platform_exists):
+                                       mapping_id, platform_exists, send_response: bool = True):
         """Process and save the request with platform mapping"""
         try:
             # Handle both ctx and interaction objects
@@ -2855,8 +2895,126 @@ class Request(commands.Cog):
                     )
                     existing_requests = await cursor.fetchall()
                     
-                    # Check for existing/duplicate requests...
-                    # (existing duplicate checking code - keeping it as is)
+                    # Check if user already requested this game
+                    existing_request_id = None
+                    user_already_requested = False
+                    original_requester_id = None
+                    original_requester_name = None
+                    
+                    for req_id, req_user_id, req_username, req_game, req_igdb_id in existing_requests:
+                        # If IGDB IDs match, it's definitely the same game
+                        if igdb_id and req_igdb_id and igdb_id == req_igdb_id:
+                            existing_request_id = req_id
+                            original_requester_id = req_user_id
+                            original_requester_name = req_username
+                            
+                            if req_user_id == author.id:
+                                user_already_requested = True
+                                break
+                        # Otherwise use name similarity
+                        elif self.calculate_similarity(game.lower(), req_game.lower()) > 0.8:
+                            existing_request_id = req_id
+                            original_requester_id = req_user_id
+                            original_requester_name = req_username
+                            
+                            if req_user_id == author.id:
+                                user_already_requested = True
+                                break
+                        
+                        # Check if user is already a subscriber
+                        if existing_request_id:
+                            cursor = await db.execute(
+                                """
+                                SELECT COUNT(*) FROM request_subscribers 
+                                WHERE request_id = ? AND user_id = ?
+                                """,
+                                (req_id, author.id)
+                            )
+                            is_subscriber = (await cursor.fetchone())[0] > 0
+                            
+                            if is_subscriber:
+                                user_already_requested = True
+                            break
+                    
+                    # If user has already requested this game
+                    if user_already_requested:
+                        if send_response:
+                            embed = discord.Embed(
+                                title="📋 Already Requested",
+                                description="You have already requested this game.",
+                                color=discord.Color.orange()
+                            )
+                            
+                            search_cog = self.bot.get_cog('Search')
+                            platform_display = platform_display_name
+                            if search_cog:
+                                platform_display = search_cog.get_platform_with_emoji(platform_display_name)
+                            
+                            embed.add_field(name="Game", value=game, inline=True)
+                            embed.add_field(name="Platform", value=platform_display, inline=True)
+                            embed.add_field(name="Request ID", value=f"#{existing_request_id}", inline=True)
+                            embed.add_field(name="Status", value="⏳ Still Pending", inline=True)
+                            
+                            embed.set_footer(text="You'll receive a DM when this game is added to the collection")
+                            
+                            if selected_game and selected_game.get('cover_url'):
+                                embed.set_thumbnail(url=selected_game['cover_url'])
+                            else:
+                                embed.set_thumbnail(url="https://raw.githubusercontent.com/idio-sync/romm-comm/refs/heads/main/.backend/isotipo-small.png")
+                            
+                            await respond(embed=embed)
+                        return
+                    
+                    # If someone else has requested this game
+                    if existing_request_id and author.id != original_requester_id:
+                        # Add user as a subscriber to existing request
+                        await db.execute(
+                            """
+                            INSERT INTO request_subscribers (request_id, user_id, username)
+                            VALUES (?, ?, ?)
+                            """,
+                            (existing_request_id, author.id, author_name)
+                        )
+                        await db.commit()
+                        
+                        # Count total subscribers
+                        cursor = await db.execute(
+                            "SELECT COUNT(*) FROM request_subscribers WHERE request_id = ?",
+                            (existing_request_id,)
+                        )
+                        subscriber_count = (await cursor.fetchone())[0]
+                        
+                        if send_response:
+                            embed = discord.Embed(
+                                title="📋 Request Already Exists",
+                                description=f"This game has already been requested by **{original_requester_name}**",
+                                color=discord.Color.blue()
+                            )
+                            
+                            search_cog = self.bot.get_cog('Search')
+                            platform_display = platform_display_name
+                            if search_cog:
+                                platform_display = search_cog.get_platform_with_emoji(platform_display_name)
+                            
+                            embed.add_field(name="Game", value=game, inline=True)
+                            embed.add_field(name="Platform", value=platform_display, inline=True)
+                            embed.add_field(name="Request ID", value=f"#{existing_request_id}", inline=True)
+                            
+                            embed.add_field(
+                                name="✅ You've been added to the notification list",
+                                value=f"You and {subscriber_count} other user(s) will be notified when this request is fulfilled.",
+                                inline=False
+                            )
+                            
+                            if selected_game and selected_game.get('cover_url'):
+                                embed.set_thumbnail(url=selected_game['cover_url'])
+                            else:
+                                embed.set_thumbnail(url="https://raw.githubusercontent.com/idio-sync/romm-comm/refs/heads/main/.backend/isotipo-small.png")
+                            
+                            embed.set_footer(text="You'll receive a DM when this game is added to the collection")
+                            
+                            await respond(embed=embed)
+                        return
                 
                 # Check user's pending request limit
                 cursor = await db.execute(
@@ -2866,7 +3024,8 @@ class Request(commands.Cog):
                 pending_count = (await cursor.fetchone())[0]
 
                 if pending_count >= 25:
-                    await respond(content="❌ You already have 25 pending requests. Please wait for them to be fulfilled or cancel some.")
+                    if send_response:
+                        await respond(content="❌ You already have 25 pending requests. Please wait for them to be fulfilled or cancel some.")
                     return
 
                 # Store user's additional details separately (for local DB)
@@ -2959,52 +3118,57 @@ class Request(commands.Cog):
                     
                     await message.edit(embed=embed)
                 else:
-                    # Create basic embed for manual submissions
-                    embed = discord.Embed(
-                        title=f"✅ Request Submitted",
-                        description=f"Your request for **{game}** has been submitted!",
-                        color=discord.Color.green()
-                    )
-                    
-                    search_cog = self.bot.get_cog('Search')
-                    platform_display = platform_display_name
-                    if search_cog and platform_exists:
-                        platform_display = search_cog.get_platform_with_emoji(platform_display_name)
-                    
-                    platform_status = "✅ Available" if platform_exists else "🆕 Not Yet Added"
-                    
-                    embed.add_field(name="Game", value=game, inline=True)
-                    embed.add_field(name="Platform", value=f"{platform_display}\n{platform_status}", inline=True)
-                    embed.add_field(name="Status", value="⏳ Pending", inline=True)
-                    embed.add_field(name="Request ID", value=f"#{request_id}", inline=True)
-                    
-                    if not platform_exists:
-                        embed.add_field(
-                            name="📝 Note",
-                            value="This platform needs to be added to the collection before this request can be fulfilled.",
-                            inline=False
+                    if send_response:
+                        # Create basic embed for manual submissions
+                        embed = discord.Embed(
+                            title=f"✅ Request Submitted",
+                            description=f"Your request for **{game}** has been submitted!",
+                            color=discord.Color.green()
                         )
-                    
-                    if user_details and "IGDB Metadata:" not in user_details:
-                        embed.add_field(name="Details", value=user_details[:1024], inline=False)
-                    
-                    embed.set_footer(text=f"Request submitted by {author_name}")
-                    embed.set_thumbnail(url="https://raw.githubusercontent.com/idio-sync/romm-comm/refs/heads/main/.backend/isotipo-small.png")
-                    
-                    await respond(embed=embed)
+                        
+                        search_cog = self.bot.get_cog('Search')
+                        platform_display = platform_display_name
+                        if search_cog and platform_exists:
+                            platform_display = search_cog.get_platform_with_emoji(platform_display_name)
+                        
+                        platform_status = "✅ Available" if platform_exists else "🆕 Not Yet Added"
+                        
+                        embed.add_field(name="Game", value=game, inline=True)
+                        embed.add_field(name="Platform", value=f"{platform_display}\n{platform_status}", inline=True)
+                        embed.add_field(name="Status", value="⏳ Pending", inline=True)
+                        embed.add_field(name="Request ID", value=f"#{request_id}", inline=True)
+                        
+                        if not platform_exists:
+                            embed.add_field(
+                                name="📝 Note",
+                                value="This platform needs to be added to the collection before this request can be fulfilled.",
+                                inline=False
+                            )
+                        
+                        if user_details and "IGDB Metadata:" not in user_details:
+                            embed.add_field(name="Details", value=user_details[:1024], inline=False)
+                        
+                        embed.set_footer(text=f"Request submitted by {author_name}")
+                        embed.set_thumbnail(url="https://raw.githubusercontent.com/idio-sync/romm-comm/refs/heads/main/.backend/isotipo-small.png")
+                        
+                        await respond(embed=embed)
+                
+                return request_id
 
         except Exception as e:
             logger.error(f"Error processing request: {e}")
-            try:
-                if 'respond' in locals():
-                    await respond(content="❌ An error occurred while processing the request.")
-                else:
-                    if hasattr(ctx_or_interaction, 'user'):
-                        await ctx_or_interaction.followup.send("❌ An error occurred while processing the request.")
+            if send_response:
+                try:
+                    if 'respond' in locals():
+                        await respond(content="❌ An error occurred while processing the request.")
                     else:
-                        await ctx_or_interaction.respond("❌ An error occurred while processing the request.")
-            except Exception as error_e:
-                logger.error(f"Could not send error message to user: {error_e}")
+                        if hasattr(ctx_or_interaction, 'user'):
+                            await ctx_or_interaction.followup.send("❌ An error occurred while processing the request.")
+                        else:
+                            await ctx_or_interaction.respond("❌ An error occurred while processing the request.")
+                except Exception as error_e:
+                    logger.error(f"Could not send error message to user: {error_e}")
+            return None
         
     async def get_request_igdb_data(self, request_id: int) -> Optional[Dict]:
         """Retrieve IGDB data for a request if IGDB ID was stored"""
@@ -3563,8 +3727,8 @@ class Request(commands.Cog):
                         user_avatar_url = user.avatar.url
                     elif user:
                         user_avatar_url = user.default_avatar.url
-                except:
-                    pass
+                except (discord.NotFound, discord.HTTPException):
+                    pass  # User not found or API error
 
                 embed = view.create_request_embed(requests[0], user_avatar_url)  # Pass avatar URL
                 
